@@ -12,7 +12,6 @@ try {
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
-const API_TOKEN = process.env.API_TOKEN;
 const TALLY_SECRET = process.env.TALLY_SECRET;
 const TALLY_CATEGORIA_ID = Number(process.env.TALLY_CATEGORIA_ID || 1);
 
@@ -48,12 +47,6 @@ if (chaveEhPublica(SUPABASE_KEY)) {
   process.exit(1);
 }
 
-if (!API_TOKEN) {
-  console.warn(
-    "AVISO: API_TOKEN nao definido. /lancamentos e /transacoes estao abertos para qualquer um."
-  );
-}
-
 if (!TALLY_SECRET) {
   console.warn(
     "AVISO: TALLY_SECRET nao definido. POST /webhooks/tally vai recusar tudo com 401."
@@ -81,7 +74,7 @@ app.use(express.json());
 app.get("/health", (req, res) => {
   res.status(200).json({
     servico: "financas-claudia",
-    versao: "1.4.0",
+    versao: "1.5.0",
   });
 });
 
@@ -91,19 +84,6 @@ function segredoConfere(recebido, esperado) {
   const a = Buffer.from(recebido);
   const b = Buffer.from(esperado);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-// Exige "Authorization: Bearer <API_TOKEN>" quando API_TOKEN estiver definido.
-function exigirToken(req, res, next) {
-  if (!API_TOKEN) return next();
-
-  const cabecalho = req.get("authorization") || "";
-  const recebido = cabecalho.startsWith("Bearer ") ? cabecalho.slice(7) : "";
-
-  if (!segredoConfere(recebido, API_TOKEN)) {
-    return res.status(401).json({ erro: "nao_autorizado" });
-  }
-  return next();
 }
 
 // Erros do Postgres causados pelos dados enviados viram 400 com mensagem propria.
@@ -125,7 +105,7 @@ function responderErroDoBanco(res, error, mensagemPadrao) {
   return res.status(500).json({ erro: mensagemPadrao });
 }
 
-app.post("/lancamentos", exigirToken, async (req, res) => {
+app.post("/lancamentos", async (req, res) => {
   const body = req.body || {};
 
   const valorRecebido = body.valor;
@@ -213,7 +193,7 @@ async function buscarLancamentosDoPeriodo(inicio, fim) {
   }
 }
 
-app.get("/transacoes", exigirToken, async (req, res) => {
+app.get("/transacoes", async (req, res) => {
   const mes = req.query.mes;
   const partes = typeof mes === "string" ? FORMATO_MES.exec(mes) : null;
   const ano = partes ? Number(partes[1]) : NaN;

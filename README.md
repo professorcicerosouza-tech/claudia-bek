@@ -11,12 +11,11 @@ as mesmas em **Variables**. Nenhuma chave fica escrita no código.
 |---|---|---|
 | `SUPABASE_URL` | sim | Project URL do Supabase |
 | `SUPABASE_KEY` | sim | Chave **secreta** (`sb_secret_...` ou `service_role`). Com a chave pública a API não sobe: com RLS ligado, ela devolveria listas vazias com 200 (falso sucesso). |
-| `API_TOKEN` | recomendada | Token exigido em `Authorization: Bearer <token>` nas rotas `/lancamentos` e `/transacoes`. Sem ele, essas rotas ficam abertas e a API avisa no log. |
 | `TALLY_SECRET` | para o webhook | Valor esperado no cabeçalho `x-tally-secret` do `POST /webhooks/tally`. Sem ele, o webhook recusa tudo com 401. |
 | `TALLY_CATEGORIA_ID` | não | Categoria dos lançamentos vindos do Tally (padrão `1`). |
 | `PORT` | não | Porta do servidor (padrão 3000; o Railway define sozinho). |
 
-Gere um token com:
+Gere o `TALLY_SECRET` com:
 
 ```
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
@@ -36,7 +35,6 @@ banco, stack trace ou caminho de arquivo. O detalhe fica só no log do servidor.
 
 | Situação | Status | `erro` |
 |---|---|---|
-| Sem token ou token errado (quando `API_TOKEN` está definido) | 401 | `nao_autorizado` |
 | Corpo que não é JSON válido | 400 | `json_invalido` |
 | Rota inexistente | 404 | `rota_nao_encontrada` |
 | Falha inesperada | 500 | `erro_interno` |
@@ -75,8 +73,7 @@ Corpo esperado:
 ```
 
 - O cabeçalho `x-tally-secret` é conferido **antes** de ler o corpo. Diferente
-  de `TALLY_SECRET` → `401 nao_autorizado`, sem tocar no banco. Esta rota não
-  usa o `API_TOKEN`.
+  de `TALLY_SECRET` → `401 nao_autorizado`, sem tocar no banco.
 - `valor` em formato brasileiro (`1.250,80` → `1250.80`) e `data` em
   `DD/MM/AAAA` (`05/05/2025` → `2025-05-05`).
 - O usuário é encontrado pelo `email`, convertido para minúsculas (guarde os
