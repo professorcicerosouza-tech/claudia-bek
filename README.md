@@ -80,9 +80,8 @@ Corpo esperado:
   de `TALLY_SECRET` → `401 nao_autorizado`, sem tocar no banco.
 - `valor` em formato brasileiro (`1.250,80` → `1250.80`) e `data` em
   `DD/MM/AAAA` (`05/05/2025` → `2025-05-05`).
-- O usuário é encontrado pelo `email`, convertido para minúsculas (guarde os
-  e-mails em minúsculas na tabela `usuarios`), e a conta é
-  a primeira conta dele. A categoria vem de `TALLY_CATEGORIA_ID`.
+- O lançamento é sempre do **usuário 1** (o mesmo do `GET /transacoes`), na
+  primeira conta dele. O campo `email` do formulário não é usado. A categoria vem de `TALLY_CATEGORIA_ID`.
 - Grava com `upsert` + `onConflict: "submissao_tally"` + `ignoreDuplicates`
   (`ON CONFLICT DO NOTHING`). O banco garante que o mesmo `submissionId` nunca
   vira dois lançamentos, mesmo com dois envios ao mesmo tempo.
@@ -95,9 +94,7 @@ Corpo esperado:
 | `submissionId` ausente | 400 | `{ "erro": "submission_id_invalido" }` |
 | Valor fora do formato ou ≤ 0 | 400 | `{ "erro": "valor_invalido" }` |
 | Data fora de `DD/MM/AAAA` ou inexistente | 400 | `{ "erro": "data_invalida" }` |
-| E-mail ausente | 400 | `{ "erro": "email_invalido" }` |
-| E-mail sem usuário cadastrado | 422 | `{ "erro": "usuario_nao_encontrado" }` |
-| Usuário sem conta | 422 | `{ "erro": "usuario_sem_conta" }` |
+| Usuário 1 sem conta | 422 | `{ "erro": "usuario_sem_conta" }` |
 | Erro do Supabase | 500 | `{ "erro": "erro_ao_gravar_lancamento" }` |
 
 ### `GET /transacoes?mes=AAAA-MM`

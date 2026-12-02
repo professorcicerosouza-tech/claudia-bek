@@ -16,6 +16,10 @@ const SUPABASE_KEY = process.env.SUPABASE_KEY;
 const TALLY_SECRET = process.env.TALLY_SECRET;
 const TALLY_CATEGORIA_ID = Number(process.env.TALLY_CATEGORIA_ID || 1);
 
+// Usuario fixo enquanto a API nao tem login (a Claudia e o usuario 1).
+// Usado no GET /transacoes e nos lancamentos que chegam pelo Tally.
+const USUARIO_PADRAO = 1;
+
 if (!SUPABASE_URL || !SUPABASE_KEY) {
   console.error(
     "Defina SUPABASE_URL e SUPABASE_KEY no ambiente (veja .env.example)."
@@ -75,7 +79,7 @@ app.use(express.json());
 app.get("/health", (req, res) => {
   res.status(200).json({
     servico: "financas-claudia",
-    versao: "1.5.0",
+    versao: "1.6.0",
   });
 });
 
@@ -157,8 +161,6 @@ app.post("/lancamentos", async (req, res) => {
   }
 });
 
-// Usuario fixo enquanto a API nao tem login (a Claudia e o usuario 1).
-const USUARIO_PADRAO = 1;
 const FORMATO_MES = /^(\d{4})-(0[1-9]|1[0-2])$/;
 const ANO_MINIMO = 2000;
 const ANO_MAXIMO = 2100;
@@ -298,31 +300,23 @@ app.post("/webhooks/tally", async (req, res) => {
     return res.status(400).json({ erro: "data_invalida" });
   }
 
-  const email =
-    typeof campos.email === "string" ? campos.email.trim().toLowerCase() : "";
-  if (!email) {
-    return res.status(400).json({ erro: "email_invalido" });
-  }
-
   try {
-    // Descobre de quem e o lancamento (e a conta dessa pessoa) pelo e-mail.
-    // Isto nao e checagem de duplicidade: quem impede duplicado e o upsert abaixo.
-    const { data: usuario, error: erroUsuario } = await supabase
-      .from("usuarios")
-      .select("usuario_id, contas (conta_id)")
-      .eq("email", email)
-      .order("conta_id", { referencedTable: "contas", ascending: true })
-      .limit(1, { referencedTable: "contas" })
+    // Todo lancamento do Tally e do usuario padrao (1), na primeira conta dele.
+    // O e-mail do formulario nao e usado. Isto nao e checagem de duplicidade:
+    // quem impede duplicado e o upsert abaixo.
+    const { data: conta, error: erroConta } = await supabase
+      .from("contas")
+      .select("conta_id")
+      .eq("usuario_id", USUARIO_PADRAO)
+      .order("conta_id", { ascending: true })
+      .limit(1)
       .maybeSingle();
 
-    if (erroUsuario) {
-      console.error("Erro do Supabase ao buscar usuario do Tally:", erroUsuario);
+    if (erroConta) {
+      console.error("Erro do Supabase ao buscar conta do Tally:", erroConta);
       return res.status(500).json({ erro: "erro_ao_gravar_lancamento" });
     }
-    if (!usuario) {
-      return res.status(422).json({ erro: "usuario_nao_encontrado" });
-    }
-    if (!usuario.contas || usuario.contas.length === 0) {
+    if (!conta) {
       return res.status(422).json({ erro: "usuario_sem_conta" });
     }
 
@@ -333,8 +327,8 @@ app.post("/webhooks/tally", async (req, res) => {
       .from("lancamentos")
       .upsert(
         {
-          usuario_id: usuario.usuario_id,
-          conta_id: usuario.contas[0].conta_id,
+          usuario_id: USUARIO_PADRAO,
+          conta_id: conta.conta_id,
           categoria_id: TALLY_CATEGORIA_ID,
           tipo: "saida",
           valor,
