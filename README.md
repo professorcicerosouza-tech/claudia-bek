@@ -12,6 +12,8 @@ as mesmas em **Variables**. Nenhuma chave fica escrita no código.
 | `SUPABASE_URL` | sim | Project URL do Supabase |
 | `SUPABASE_KEY` | sim | Chave **secreta** (`sb_secret_...` ou `service_role`). Com a chave pública a API não sobe: com RLS ligado, ela devolveria listas vazias com 200 (falso sucesso). |
 | `API_TOKEN` | recomendada | Token exigido em `Authorization: Bearer <token>` nas rotas `/lancamentos` e `/transacoes`. Sem ele, essas rotas ficam abertas e a API avisa no log. |
+| `TALLY_SECRET` | para o webhook | Valor esperado no cabeçalho `x-tally-secret` do `POST /webhooks/tally`. Sem ele, o webhook recusa tudo com 401. |
+| `TALLY_CATEGORIA_ID` | não | Categoria dos lançamentos vindos do Tally (padrão `1`). |
 | `PORT` | não | Porta do servidor (padrão 3000; o Railway define sozinho). |
 
 Gere um token com:
@@ -58,6 +60,44 @@ Grava um lançamento na tabela `lancamentos` e responde `201 { "lancamento_id": 
 | Data inexistente ou mal formatada (ex. `2025-02-30`) | 400 | `data_invalida` |
 | Dado recusado por regra do banco | 400 | `dado_fora_da_regra` |
 | Qualquer outro erro do Supabase | 500 | `erro_ao_gravar_lancamento` |
+
+### `POST /webhooks/tally`
+
+Recebe as respostas do formulário do Tally e grava um lançamento de **saída**.
+Antes de usar, rode `supabase/002_submissao_tally.sql` no SQL Editor (cria a
+coluna `submissao_tally` com restrição única).
+
+Corpo esperado:
+
+```json
+{"data":{"submissionId":"sub_7f3a9c12","fields":{"email":"claudia@exemplo.com.br",
+"valor":"1.250,80","data":"05/05/2025","descricao":"mercado do mes"}}}
+```
+
+- O cabeçalho `x-tally-secret` é conferido **antes** de ler o corpo. Diferente
+  de `TALLY_SECRET` → `401 nao_autorizado`, sem tocar no banco. Esta rota não
+  usa o `API_TOKEN`.
+- `valor` em formato brasileiro (`1.250,80` → `1250.80`) e `data` em
+  `DD/MM/AAAA` (`05/05/2025` → `2025-05-05`).
+- O usuário é encontrado pelo `email`, convertido para minúsculas (guarde os
+  e-mails em minúsculas na tabela `usuarios`), e a conta é
+  a primeira conta dele. A categoria vem de `TALLY_CATEGORIA_ID`.
+- Grava com `upsert` + `onConflict: "submissao_tally"` + `ignoreDuplicates`
+  (`ON CONFLICT DO NOTHING`). O banco garante que o mesmo `submissionId` nunca
+  vira dois lançamentos, mesmo com dois envios ao mesmo tempo.
+
+| Situação | Status | Corpo |
+|---|---|---|
+| Gravou agora | 201 | `{ "duplicado": false }` |
+| `submissionId` já recebido antes | 201 | `{ "duplicado": true }` |
+| Segredo ausente ou errado | 401 | `{ "erro": "nao_autorizado" }` |
+| `submissionId` ausente | 400 | `{ "erro": "submission_id_invalido" }` |
+| Valor fora do formato ou ≤ 0 | 400 | `{ "erro": "valor_invalido" }` |
+| Data fora de `DD/MM/AAAA` ou inexistente | 400 | `{ "erro": "data_invalida" }` |
+| E-mail ausente | 400 | `{ "erro": "email_invalido" }` |
+| E-mail sem usuário cadastrado | 422 | `{ "erro": "usuario_nao_encontrado" }` |
+| Usuário sem conta | 422 | `{ "erro": "usuario_sem_conta" }` |
+| Erro do Supabase | 500 | `{ "erro": "erro_ao_gravar_lancamento" }` |
 
 ### `GET /transacoes?mes=AAAA-MM`
 

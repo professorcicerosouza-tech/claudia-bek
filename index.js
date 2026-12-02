@@ -1,12 +1,20 @@
-require("dotenv").config({ quiet: true });
-
 const crypto = require("crypto");
 const express = require("express");
 const { createClient } = require("@supabase/supabase-js");
 
+// Le o .env local com o recurso nativo do Node (20.12+), sem dotenv.
+// No Railway nao existe .env: as variaveis vem de Variables.
+try {
+  process.loadEnvFile();
+} catch {
+  // sem arquivo .env: segue com as variaveis do ambiente
+}
+
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
 const API_TOKEN = process.env.API_TOKEN;
+const TALLY_SECRET = process.env.TALLY_SECRET;
+const TALLY_CATEGORIA_ID = Number(process.env.TALLY_CATEGORIA_ID || 1);
 
 if (!SUPABASE_URL || !SUPABASE_KEY) {
   console.error(
@@ -46,20 +54,44 @@ if (!API_TOKEN) {
   );
 }
 
+if (!TALLY_SECRET) {
+  console.warn(
+    "AVISO: TALLY_SECRET nao definido. POST /webhooks/tally vai recusar tudo com 401."
+  );
+}
+
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: { persistSession: false },
 });
 
 const app = express();
 app.disable("x-powered-by");
+
+// O segredo do Tally e conferido ANTES de ler o corpo: requisicao sem o
+// segredo certo recebe 401 sem que nada dela seja processado.
+app.use("/webhooks/tally", (req, res, next) => {
+  if (!segredoConfere(req.get("x-tally-secret"), TALLY_SECRET)) {
+    return res.status(401).json({ erro: "nao_autorizado" });
+  }
+  return next();
+});
+
 app.use(express.json());
 
 app.get("/health", (req, res) => {
   res.status(200).json({
     servico: "financas-claudia",
-    versao: "1.3.0",
+    versao: "1.4.0",
   });
 });
+
+// Compara segredos em tempo constante (nao revela quantos caracteres batem).
+function segredoConfere(recebido, esperado) {
+  if (typeof recebido !== "string" || !esperado) return false;
+  const a = Buffer.from(recebido);
+  const b = Buffer.from(esperado);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 // Exige "Authorization: Bearer <API_TOKEN>" quando API_TOKEN estiver definido.
 function exigirToken(req, res, next) {
@@ -67,10 +99,8 @@ function exigirToken(req, res, next) {
 
   const cabecalho = req.get("authorization") || "";
   const recebido = cabecalho.startsWith("Bearer ") ? cabecalho.slice(7) : "";
-  const a = Buffer.from(recebido);
-  const b = Buffer.from(API_TOKEN);
 
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+  if (!segredoConfere(recebido, API_TOKEN)) {
     return res.status(401).json({ erro: "nao_autorizado" });
   }
   return next();
@@ -226,6 +256,126 @@ app.get("/transacoes", exigirToken, async (req, res) => {
   } catch (err) {
     console.error("Falha ao falar com o Supabase:", err);
     return res.status(500).json({ erro: "erro_ao_consultar_lancamentos" });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Webhook do Tally
+// ---------------------------------------------------------------------------
+
+// "1.250,80" -> 1250.8 | "80" -> 80 | "1250,8" -> 1250.8. Formato invalido -> NaN.
+const FORMATO_VALOR_BR = /^(\d{1,3}(\.\d{3})*|\d+)(,\d{1,2})?$/;
+
+function converterValorBR(texto) {
+  if (typeof texto !== "string") return NaN;
+  const limpo = texto.trim();
+  if (!FORMATO_VALOR_BR.test(limpo)) return NaN;
+  return Number(limpo.replace(/\./g, "").replace(",", "."));
+}
+
+// "05/05/2025" -> "2025-05-05". Data inexistente (31/02/2025) -> null.
+const FORMATO_DATA_BR = /^(\d{2})\/(\d{2})\/(\d{4})$/;
+
+function converterDataBR(texto) {
+  const partes =
+    typeof texto === "string" ? FORMATO_DATA_BR.exec(texto.trim()) : null;
+  if (!partes) return null;
+
+  const [, dia, mes, ano] = partes;
+  const data = new Date(Date.UTC(Number(ano), Number(mes) - 1, Number(dia)));
+  const confere =
+    data.getUTCFullYear() === Number(ano) &&
+    data.getUTCMonth() === Number(mes) - 1 &&
+    data.getUTCDate() === Number(dia);
+
+  return confere ? `${ano}-${mes}-${dia}` : null;
+}
+
+app.post("/webhooks/tally", async (req, res) => {
+  // 1) O segredo ja foi conferido no middleware de /webhooks/tally, antes do
+  //    express.json(). Daqui para baixo a requisicao e do Tally.
+  const dados = (req.body && req.body.data) || {};
+  const campos = dados.fields || {};
+  const submissionId = dados.submissionId;
+
+  if (
+    typeof submissionId !== "string" ||
+    submissionId.trim() === "" ||
+    submissionId.length > 100
+  ) {
+    return res.status(400).json({ erro: "submission_id_invalido" });
+  }
+
+  // 2) Conversao dos formatos brasileiros.
+  const valor = converterValorBR(campos.valor);
+  if (!Number.isFinite(valor) || valor <= 0) {
+    return res.status(400).json({ erro: "valor_invalido" });
+  }
+
+  const dataLancamento = converterDataBR(campos.data);
+  if (!dataLancamento) {
+    return res.status(400).json({ erro: "data_invalida" });
+  }
+
+  const email =
+    typeof campos.email === "string" ? campos.email.trim().toLowerCase() : "";
+  if (!email) {
+    return res.status(400).json({ erro: "email_invalido" });
+  }
+
+  try {
+    // Descobre de quem e o lancamento (e a conta dessa pessoa) pelo e-mail.
+    // Isto nao e checagem de duplicidade: quem impede duplicado e o upsert abaixo.
+    const { data: usuario, error: erroUsuario } = await supabase
+      .from("usuarios")
+      .select("usuario_id, contas (conta_id)")
+      .eq("email", email)
+      .order("conta_id", { referencedTable: "contas", ascending: true })
+      .limit(1, { referencedTable: "contas" })
+      .maybeSingle();
+
+    if (erroUsuario) {
+      console.error("Erro do Supabase ao buscar usuario do Tally:", erroUsuario);
+      return res.status(500).json({ erro: "erro_ao_gravar_lancamento" });
+    }
+    if (!usuario) {
+      return res.status(422).json({ erro: "usuario_nao_encontrado" });
+    }
+    if (!usuario.contas || usuario.contas.length === 0) {
+      return res.status(422).json({ erro: "usuario_sem_conta" });
+    }
+
+    // 3) e 4) Upsert com ON CONFLICT DO NOTHING na coluna de indice unico.
+    // Reenvio do mesmo submissionId nao insere e devolve lista vazia.
+    // Dois envios simultaneos tambem nao duplicam: o banco decide, nao o codigo.
+    const { data, error } = await supabase
+      .from("lancamentos")
+      .upsert(
+        {
+          usuario_id: usuario.usuario_id,
+          conta_id: usuario.contas[0].conta_id,
+          categoria_id: TALLY_CATEGORIA_ID,
+          tipo: "saida",
+          valor,
+          data_lancamento: dataLancamento,
+          descricao:
+            typeof campos.descricao === "string" ? campos.descricao : null,
+          submissao_tally: submissionId,
+        },
+        { onConflict: "submissao_tally", ignoreDuplicates: true }
+      )
+      .select("lancamento_id");
+
+    if (error) {
+      console.error("Erro do Supabase ao gravar lancamento do Tally:", error);
+      return responderErroDoBanco(res, error, "erro_ao_gravar_lancamento");
+    }
+
+    // 5) Linha devolvida = gravou agora. Lista vazia = submissionId ja existia.
+    return res.status(201).json({ duplicado: data.length === 0 });
+  } catch (err) {
+    console.error("Falha ao falar com o Supabase (Tally):", err);
+    return res.status(500).json({ erro: "erro_ao_gravar_lancamento" });
   }
 });
 

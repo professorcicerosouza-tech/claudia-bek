@@ -48,7 +48,9 @@ create table if not exists public.lancamentos (
   valor            numeric(12, 2) not null check (valor > 0),
   data_lancamento  date not null default current_date,
   descricao        text,
-  criado_em        timestamptz not null default now()
+  submissao_tally  text,
+  criado_em        timestamptz not null default now(),
+  constraint lancamentos_submissao_tally_key unique (submissao_tally)
 );
 
 create index if not exists lancamentos_usuario_data_idx
