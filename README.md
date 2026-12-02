@@ -2,6 +2,10 @@
 
 API do controle financeiro da família da Cláudia (Node.js + Express + Supabase).
 
+Requer **Node.js 22 ou mais novo**: o `@supabase/supabase-js` usa o WebSocket
+nativo do Node 22 e não sobe no Node 20. A versão está fixada em
+`package.json` (`engines`) e em `.node-version`, que o Railway lê no build.
+
 ## Configuração
 
 Copie `.env.example` para `.env` e preencha as variáveis. No Railway, cadastre

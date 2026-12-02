@@ -2,7 +2,8 @@ const crypto = require("crypto");
 const express = require("express");
 const { createClient } = require("@supabase/supabase-js");
 
-// Le o .env local com o recurso nativo do Node (20.12+), sem dotenv.
+// Le o .env local com o recurso nativo do Node, sem dotenv.
+// Requer Node 22+ (o @supabase/supabase-js usa o WebSocket nativo do Node 22).
 // No Railway nao existe .env: as variaveis vem de Variables.
 try {
   process.loadEnvFile();
